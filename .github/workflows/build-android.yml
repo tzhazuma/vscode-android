@@ -53,8 +53,38 @@ jobs:
       - name: Stage code-server bundle and native libs
         run: python3 scripts/build-cs-bundle.py --version "${{ inputs.version }}" --old-tag "${{ inputs.old_tag }}"
 
+      - name: Configure Maven Central mirror to avoid shared-IP 429
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GROOVY'
+          settingsEvaluated { settings ->
+            settings.pluginManagement.repositories {
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              google()
+              mavenCentral()
+            }
+            settings.dependencyResolutionManagement.repositories {
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              google()
+              mavenCentral()
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                google()
+              }
+            }
+            repositories {
+              maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              google()
+            }
+          }
+          GROOVY
+
       - name: Assemble signed debug APK
-        run: gradle -p android-app :app:assembleDebug --no-daemon
+        run: gradle -p android-app :app:assembleDebug --no-daemon --max-workers=2
 
       - name: Verify and package APK + SHA256SUMS
         run: |

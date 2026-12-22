@@ -182,7 +182,7 @@ def main() -> int:
         print("removed lib/node from bundle", flush=True)
     removed_copilot = []
     for p in list(cs_root.rglob("copilot")):
-        if p.is_dir() and p.parent.name == "extensions":
+        if p.exists() and p.is_dir() and p.parent.name == "extensions":
             shutil.rmtree(p)
             removed_copilot.append(str(p.relative_to(cs_root)))
     print("removed copilot dirs:", removed_copilot, flush=True)
@@ -251,7 +251,7 @@ def main() -> int:
     nfiles = 0
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as zf:
         for p in sorted(cs_root.rglob("*")):
-            if p.is_file() and not p.is_symlink():
+            if p.is_file():  # zipfile stores symlink targets' content; Java extractor writes regular files
                 arc = zip_prefix + p.relative_to(cs_root).as_posix()
                 zf.write(p, arc)
                 nfiles += 1
