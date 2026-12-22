@@ -124,7 +124,8 @@ public class VscodeService extends Service {
             //   v1: initial
             //   v2: Android hard-link fallback for dsh-session-persistence-jsonl
             //   v3: code-server 4.141.0 -> 4.145.2
-            final String bundleTag = ".extracted-vsl-v3";
+            //   v4: code-server 4.145.2 -> 4.151.0
+            final String bundleTag = ".extracted-vsl-v4";
             File marker = new File(dsh, bundleTag);
             if (!marker.isFile()) {
                 // `cs` holds only the unpacked bundle -- the user's environment lives in

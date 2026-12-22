@@ -1,0 +1,108 @@
+name: Build Android APK with upstream code-server
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream code-server version (without leading v)"
+        type: string
+        default: "4.151.0"
+      tag:
+        description: "GitHub Release tag to publish into"
+        type: string
+        default: "v4.151.0-android"
+      old_tag:
+        description: "Existing release tag supplying rootfs/Termux payloads and touch-select.js"
+        type: string
+        default: "android-v1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Ensure Android SDK packages
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android-app/local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.1"
+
+      - name: Stage code-server bundle and native libs
+        run: python3 scripts/build-cs-bundle.py --version "${{ inputs.version }}" --old-tag "${{ inputs.old_tag }}"
+
+      - name: Assemble signed debug APK
+        run: gradle -p android-app :app:assembleDebug --no-daemon
+
+      - name: Verify and package APK + SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk out/VSCode-android-arm64.apk
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          "$BT/aapt2" dump badging out/VSCode-android-arm64.apk | head -8
+          "$BT/zipalign" -c -P 16 4 out/VSCode-android-arm64.apk
+          "$BT/apksigner" verify --print-certs out/VSCode-android-arm64.apk | head -5
+          python3 - <<'PY'
+          import io, json, zipfile
+          from pathlib import Path
+          apk = Path("out/VSCode-android-arm64.apk")
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              assert "assets/cs-bundle.zip" in names
+              cs = zipfile.ZipFile(io.BytesIO(z.read("assets/cs-bundle.zip")))
+              pj = json.loads(cs.read("package.json"))
+              ver = pj.get("version")
+              touch = [n for n in cs.namelist() if n.endswith("touch-select.js")]
+              libs = [n for n in names if n.startswith("lib/arm64-v8a/") and n.endswith(".so")]
+              print("APK cs version:", ver, "touch files:", touch, "native libs:", libs)
+              assert ver == "${{ inputs.version }}", f"{ver} != ${{ inputs.version }}"
+              assert touch, "touch-select.js missing in final APK bundle"
+              for needed in ("libnode.so", "libwatcher.so", "libpty.so"):
+                  assert f"lib/arm64-v8a/{needed}" in libs, f"missing {needed}"
+          PY
+          cd out
+          sha256sum VSCode-android-arm64.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh VSCode-android-arm64.apk
+
+      - name: Publish GitHub Release
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          VER="${{ inputs.version }}"
+          if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "${{ github.repository }}" --target "$GITHUB_SHA" \
+              --title "VS Code on Android — code-server $VER" \
+              --notes "Automated CI build from workflow run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Upstream code-server **$VER**. Built on ubuntu-latest with NDK-free prebuilt bionic native modules from repo \`prebuilt/\` and bionic Node runtime + Termux/rootfs payloads extracted from release \`${{ inputs.old_tag }}\`. Includes \`touch-select.js\` long-press selection patch. Verified with \`aapt2 dump badging\`, \`zipalign -P 16\`, \`apksigner verify\` and bundled version assertion. Not installed on a physical device in CI."
+          fi
+          gh release upload "$TAG" -R "${{ github.repository }}" out/VSCode-android-arm64.apk out/SHA256SUMS.txt --clobber
+          gh release view "$TAG" -R "${{ github.repository }}" --json url,assets
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VSCode-android-${{ inputs.version }}
+          path: out/*
