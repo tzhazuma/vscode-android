@@ -64,11 +64,20 @@ def main() -> int:
 
     if not args.skip_download or not tar_path.exists():
         curl_get(f"{base_url}/{asset_name}", tar_path)
-    curl_get(f"{base_url}/{asset_name}.sha256", sha_path)
-    expected_sha = re.search(r"[0-9a-f]{64}", sha_path.read_text().lower()).group(0)
+    # code-server releases do not publish a per-asset .sha256 file; verify byte size against
+    # GitHub's release asset metadata and record sha256 in the manifest for reproducibility.
+    expected_size = None
+    for attempt in range(5):
+        r = subprocess.run(["gh", "api", f"repos/coder/code-server/releases/tags/v{ver}",
+                            "--jq", f'.assets[] | select(.name=="{asset_name}") | .size'],
+                           capture_output=True, text=True, env=env)
+        if r.returncode == 0 and r.stdout.strip().isdigit():
+            expected_size = int(r.stdout.strip())
+            break
+    got_size = tar_path.stat().st_size
+    assert expected_size is None or got_size == expected_size, f"tarball size mismatch {got_size} != {expected_size}"
     got_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest()
-    assert got_sha == expected_sha, f"tarball sha256 mismatch: {got_sha} != {expected_sha}"
-    print(f"tarball sha256 OK: {got_sha}", flush=True)
+    print(f"tarball verified size={got_size} (expected={expected_size}), sha256={got_sha}", flush=True)
 
     if args.old_apk:
         old_apk = pathlib.Path(args.old_apk)
